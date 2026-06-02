@@ -13,7 +13,7 @@ Windows 桌面摄像头工具，支持画面镜像、系统托盘、打包为独
 ## 项目结构
 
 ```
-deepseek-monitor/        # 项目根目录
+She_xiang_tou/           # 项目根目录
 ├── camera_app.py        # 主程序 — 桌面版（系统托盘 + 可缩放窗口）
 ├── camera.py            # 简易版 — 纯 OpenCV 窗口（调试/备用）
 ├── .gitignore           # 忽略 __pycache__ / build / dist / .spec
