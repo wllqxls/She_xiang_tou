@@ -11,23 +11,24 @@ from mediapipe.tasks.python.core.base_options import BaseOptions
 
 from pygrabber.dshow_graph import FilterGraph
 
-# ── 手部骨骼连接定义 ──────────────────────────────
+# ── 手部骨骼连接 ────────────────────────────────────
 HAND_CONNECTIONS = [
-    (0, 1), (1, 2), (2, 3), (3, 4),         # 拇指
-    (0, 5), (5, 6), (6, 7), (7, 8),          # 食指
-    (5, 9), (9, 10), (10, 11), (11, 12),     # 中指
-    (9, 13), (13, 14), (14, 15), (15, 16),   # 无名指
-    (13, 17), (17, 18), (18, 19), (19, 20),  # 小指
-    (0, 17),                                  # 手腕到小指根
+    (0, 1), (1, 2), (2, 3), (3, 4),
+    (0, 5), (5, 6), (6, 7), (7, 8),
+    (5, 9), (9, 10), (10, 11), (11, 12),
+    (9, 13), (13, 14), (14, 15), (15, 16),
+    (13, 17), (17, 18), (18, 19), (19, 20),
+    (0, 17),
 ]
 
-# ── MediaPipe 初始化 ───────────────────────────────
+# ── MediaPipe ─────────────────────────────────────────
+# VIDEO 模式：利用帧间追踪，比 IMAGE 模式快且平滑
 detector = vision.HandLandmarker.create_from_options(
     vision.HandLandmarkerOptions(
         base_options=BaseOptions(
             model_asset_path="She_xiang_tou/hand_landmarker.task"
         ),
-        running_mode=vision.RunningMode.IMAGE,
+        running_mode=vision.RunningMode.VIDEO,
         num_hands=2,
         min_hand_detection_confidence=0.5,
         min_tracking_confidence=0.5,
@@ -35,26 +36,17 @@ detector = vision.HandLandmarker.create_from_options(
 )
 
 
-def draw_skeleton(frame_rgb, hand_landmarks):
-    """在 RGB 图像上画骨骼火柴人"""
-    h, w = frame_rgb.shape[:2]
-    # 转 BGR 方便用 OpenCV 画图
-    bgr = cv2.cvtColor(frame_rgb, cv2.COLOR_RGB2BGR)
-
-    for i, (a, b) in enumerate(HAND_CONNECTIONS):
-        ax = int(hand_landmarks[a].x * w)
-        ay = int(hand_landmarks[a].y * h)
-        bx = int(hand_landmarks[b].x * w)
-        by = int(hand_landmarks[b].y * h)
-        cv2.line(bgr, (ax, ay), (bx, by), (255, 255, 255), 2)
-
+def draw_skeleton(rgb, hand_landmarks):
+    """直接在 RGB 图像上画骨骼"""
+    h, w = rgb.shape[:2]
+    for a, b in HAND_CONNECTIONS:
+        ax, ay = int(hand_landmarks[a].x * w), int(hand_landmarks[a].y * h)
+        bx, by = int(hand_landmarks[b].x * w), int(hand_landmarks[b].y * h)
+        cv2.line(rgb, (ax, ay), (bx, by), (255, 255, 255), 2)
     for lm in hand_landmarks:
-        x = int(lm.x * w)
-        y = int(lm.y * h)
-        cv2.circle(bgr, (x, y), 5, (66, 133, 244), -1)
-
-    # 转回 RGB
-    return cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB)
+        x, y = int(lm.x * w), int(lm.y * h)
+        cv2.circle(rgb, (x, y), 5, (66, 133, 244), -1)  # 蓝色 RGB
+    return rgb
 
 
 class CameraApp:
@@ -69,10 +61,10 @@ class CameraApp:
         self.video_label.pack(fill=tk.BOTH, expand=True)
 
         self._show_skeleton = tk.BooleanVar(value=True)
-
         self._frame = None
         self._lock = threading.Lock()
         self._running = False
+        self._frame_count = 0
 
         self.graph = FilterGraph()
         devices = self.graph.get_input_devices()
@@ -103,33 +95,37 @@ class CameraApp:
     def _update_display(self):
         if self._running:
             self.graph.grab_frame()
-            self.root.after(10, self._show_frame)
-        self.root.after(33, self._update_display)
+            self.root.after(5, self._show_frame)
+        self.root.after(16, self._update_display)  # 60fps
 
     def _show_frame(self):
         with self._lock:
-            frame = self._frame
-        if frame is None:
+            bgr = self._frame
+        if bgr is None:
             return
 
-        frame = np.copy(frame)
-        frame = np.fliplr(frame)
+        self._frame_count += 1
 
-        # ── 手部骨骼追踪 ──
+        # 一次转换：BGR → RGB，镜像，连续内存
+        rgb = cv2.cvtColor(np.copy(bgr), cv2.COLOR_BGR2RGB)
+        rgb = np.ascontiguousarray(np.fliplr(rgb))
+
+        # AI 每帧跑（VIDEO 模式够快）
         if self._show_skeleton.get():
-            mp_image = mp.Image(image_format=mp.ImageFormat.SRGB, data=frame)
-            result = detector.detect(mp_image)
+            small = cv2.resize(rgb, (224, 168), interpolation=cv2.INTER_NEAREST)
+            mp_image = mp.Image(image_format=mp.ImageFormat.SRGB, data=small)
+            ts = self._frame_count * 16
+            result = detector.detect_for_video(mp_image, ts)
             if result.hand_landmarks:
                 for hand_lms in result.hand_landmarks:
-                    frame = draw_skeleton(frame, hand_lms)
+                    rgb = draw_skeleton(rgb, hand_lms)
 
+        # 用 OpenCV 缩放（比 PIL 快），RGB 直接给 PIL
         w = self.video_label.winfo_width()
         h = self.video_label.winfo_height()
         if w > 10 and h > 10:
-            img = Image.fromarray(frame).resize((w, h))
-        else:
-            img = Image.fromarray(frame)
-        self._photo = ImageTk.PhotoImage(image=img)
+            rgb = cv2.resize(rgb, (w, h), interpolation=cv2.INTER_NEAREST)
+        self._photo = ImageTk.PhotoImage(image=Image.fromarray(rgb))
         self.video_label.configure(image=self._photo)
 
     def toggle_skeleton(self):
