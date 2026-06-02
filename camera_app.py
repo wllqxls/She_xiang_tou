@@ -4,8 +4,58 @@ import pystray
 import threading
 import sys
 import numpy as np
+import cv2
+import mediapipe as mp
+from mediapipe.tasks.python import vision
+from mediapipe.tasks.python.core.base_options import BaseOptions
 
 from pygrabber.dshow_graph import FilterGraph
+
+# ── 手部骨骼连接定义 ──────────────────────────────
+HAND_CONNECTIONS = [
+    (0, 1), (1, 2), (2, 3), (3, 4),         # 拇指
+    (0, 5), (5, 6), (6, 7), (7, 8),          # 食指
+    (5, 9), (9, 10), (10, 11), (11, 12),     # 中指
+    (9, 13), (13, 14), (14, 15), (15, 16),   # 无名指
+    (13, 17), (17, 18), (18, 19), (19, 20),  # 小指
+    (0, 17),                                  # 手腕到小指根
+]
+
+# ── MediaPipe 初始化 ───────────────────────────────
+detector = vision.HandLandmarker.create_from_options(
+    vision.HandLandmarkerOptions(
+        base_options=BaseOptions(
+            model_asset_path="She_xiang_tou/hand_landmarker.task"
+        ),
+        running_mode=vision.RunningMode.IMAGE,
+        num_hands=2,
+        min_hand_detection_confidence=0.5,
+        min_tracking_confidence=0.5,
+    )
+)
+
+
+def draw_skeleton(frame_rgb, hand_landmarks):
+    """在 RGB 图像上画骨骼火柴人"""
+    h, w = frame_rgb.shape[:2]
+    # 转 BGR 方便用 OpenCV 画图
+    bgr = cv2.cvtColor(frame_rgb, cv2.COLOR_RGB2BGR)
+
+    for i, (a, b) in enumerate(HAND_CONNECTIONS):
+        ax = int(hand_landmarks[a].x * w)
+        ay = int(hand_landmarks[a].y * h)
+        bx = int(hand_landmarks[b].x * w)
+        by = int(hand_landmarks[b].y * h)
+        cv2.line(bgr, (ax, ay), (bx, by), (255, 255, 255), 2)
+
+    for lm in hand_landmarks:
+        x = int(lm.x * w)
+        y = int(lm.y * h)
+        cv2.circle(bgr, (x, y), 5, (66, 133, 244), -1)
+
+    # 转回 RGB
+    return cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB)
+
 
 class CameraApp:
     def __init__(self):
@@ -15,11 +65,11 @@ class CameraApp:
         self.root.minsize(320, 240)
         self.root.configure(bg="black")
 
-        # 画面
         self.video_label = tk.Label(self.root, bg="black")
         self.video_label.pack(fill=tk.BOTH, expand=True)
 
-        # 摄像头
+        self._show_skeleton = tk.BooleanVar(value=True)
+
         self._frame = None
         self._lock = threading.Lock()
         self._running = False
@@ -38,14 +88,11 @@ class CameraApp:
             self.graph.run()
             self._running = True
 
-        # 关闭窗口 = 直接退出
         self.root.protocol("WM_DELETE_WINDOW", self.quit_app)
 
-        # 系统托盘
         self.tray = None
         self._start_tray()
 
-        # 帧刷新
         self._photo = None
         self._update_display()
 
@@ -55,26 +102,38 @@ class CameraApp:
 
     def _update_display(self):
         if self._running:
-            # 触发抓一帧
             self.graph.grab_frame()
-            # 下一轮取帧显示（给 DirectShow 一点时间）
             self.root.after(10, self._show_frame)
         self.root.after(33, self._update_display)
 
     def _show_frame(self):
         with self._lock:
             frame = self._frame
-        if frame is not None:
-            frame = np.fliplr(frame)          # 水平镜像
-            frame = frame[..., ::-1]           # BGR → RGB
-            w = self.video_label.winfo_width()
-            h = self.video_label.winfo_height()
-            if w > 10 and h > 10:
-                img = Image.fromarray(frame).resize((w, h))
-            else:
-                img = Image.fromarray(frame)
-            self._photo = ImageTk.PhotoImage(image=img)
-            self.video_label.configure(image=self._photo)
+        if frame is None:
+            return
+
+        frame = np.copy(frame)
+        frame = np.fliplr(frame)
+
+        # ── 手部骨骼追踪 ──
+        if self._show_skeleton.get():
+            mp_image = mp.Image(image_format=mp.ImageFormat.SRGB, data=frame)
+            result = detector.detect(mp_image)
+            if result.hand_landmarks:
+                for hand_lms in result.hand_landmarks:
+                    frame = draw_skeleton(frame, hand_lms)
+
+        w = self.video_label.winfo_width()
+        h = self.video_label.winfo_height()
+        if w > 10 and h > 10:
+            img = Image.fromarray(frame).resize((w, h))
+        else:
+            img = Image.fromarray(frame)
+        self._photo = ImageTk.PhotoImage(image=img)
+        self.video_label.configure(image=self._photo)
+
+    def toggle_skeleton(self):
+        self._show_skeleton.set(not self._show_skeleton.get())
 
     def _make_icon(self):
         img = Image.new("RGBA", (64, 64), (0, 0, 0, 0))
@@ -88,6 +147,7 @@ class CameraApp:
     def _start_tray(self):
         menu = pystray.Menu(
             pystray.MenuItem("显示窗口", self.show_window, default=True),
+            pystray.MenuItem("切换骨骼追踪", self.toggle_skeleton),
             pystray.Menu.SEPARATOR,
             pystray.MenuItem("退出", self.quit_app),
         )
@@ -114,6 +174,7 @@ class CameraApp:
 
     def run(self):
         self.root.mainloop()
+
 
 if __name__ == "__main__":
     app = CameraApp()
