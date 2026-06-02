@@ -96,7 +96,7 @@ class CameraApp:
         if self._running:
             self.graph.grab_frame()
             self.root.after(5, self._show_frame)
-        self.root.after(16, self._update_display)  # 60fps
+        self.root.after(100, self._update_display)
 
     def _show_frame(self):
         with self._lock:
@@ -110,11 +110,11 @@ class CameraApp:
         rgb = cv2.cvtColor(np.copy(bgr), cv2.COLOR_BGR2RGB)
         rgb = np.ascontiguousarray(np.fliplr(rgb))
 
-        # AI 每帧跑（VIDEO 模式够快）
+        # AI 每帧跑（摄像头 3fps，实际每 3 次才有一帧新的）
         if self._show_skeleton.get():
             small = cv2.resize(rgb, (224, 168), interpolation=cv2.INTER_NEAREST)
             mp_image = mp.Image(image_format=mp.ImageFormat.SRGB, data=small)
-            ts = self._frame_count * 16
+            ts = self._frame_count * 100
             result = detector.detect_for_video(mp_image, ts)
             if result.hand_landmarks:
                 for hand_lms in result.hand_landmarks:
